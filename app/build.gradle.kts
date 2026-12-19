@@ -50,6 +50,7 @@ android {
 }
 
 dependencies {
+    implementation("net.java.dev.jna:jna:5.16.0@aar")
     val composeBom = platform("androidx.compose:compose-bom:2026.09.00")
     implementation(composeBom)
     implementation("androidx.compose.ui:ui")

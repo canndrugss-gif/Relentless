@@ -16,7 +16,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
+import androidx.compose.material3.Slider
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -24,6 +26,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -92,6 +95,34 @@ fun SettingsScreen(nav: Nav) {
             }
 
             Section(R.string.settings_playback)
+            Toggle(R.string.settings_rust_crossmix, R.string.settings_rust_crossmix_sub, prefs.rustCrossmix) { v -> set { it.copy(rustCrossmix = v) } }
+
+            Section(R.string.settings_eq)
+            run {
+                val gains = prefs.eqGains.split(",").map { it.toFloatOrNull() ?: 0f }
+                listOf("60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz").forEachIndexed { i, label ->
+                    EqSlider(label, gains.getOrElse(i) { 0f }) { v ->
+                        val next = gains.toMutableList()
+                        while (next.size < 5) next.add(0f)
+                        next[i] = v
+                        set { it.copy(eqGains = next.joinToString(",")) }
+                        com.relentless.music.rust.RustShadow.applyFx()
+                    }
+                }
+            }
+            EqSlider(stringResource(R.string.settings_bass_boost), prefs.bassBoostDb, 0f..12f) { v ->
+                set { it.copy(bassBoostDb = v) }
+                com.relentless.music.rust.RustShadow.applyFx()
+            }
+            Toggle(R.string.settings_fx_8d, R.string.settings_fx_8d_sub, prefs.fx8d) { v ->
+                set { it.copy(fx8d = v) }; com.relentless.music.rust.RustShadow.applyFx()
+            }
+            Toggle(R.string.settings_fx_reverb, R.string.settings_fx_reverb_sub, prefs.fxReverb) { v ->
+                set { it.copy(fxReverb = v) }; com.relentless.music.rust.RustShadow.applyFx()
+            }
+            Toggle(R.string.settings_fx_loudness, R.string.settings_fx_loudness_sub, prefs.fxLoudness) { v ->
+                set { it.copy(fxLoudness = v) }; com.relentless.music.rust.RustShadow.applyFx()
+            }
             Toggle(R.string.settings_data_saver, R.string.settings_data_saver_sub, prefs.dataSaver) { v -> set { it.copy(dataSaver = v) } }
             Toggle(R.string.settings_fresh_radio, R.string.settings_fresh_radio_sub, prefs.freshRadio) { v -> set { it.copy(freshRadio = v) } }
             Toggle(R.string.settings_own_radio, R.string.settings_own_radio_sub, prefs.ownInRadio) { v -> set { it.copy(ownInRadio = v) } }
@@ -102,6 +133,41 @@ fun SettingsScreen(nav: Nav) {
             Action(R.drawable.ic_delete, stringResource(R.string.settings_clear_history), danger = true) {
                 AppGraph.history.clear()
                 SongMenu.notice(ctx.getString(R.string.cleared))
+            }
+
+            Section(R.string.settings_modules)
+            run {
+                var modules by remember { mutableStateOf(com.relentless.music.data.modules.ModuleStore.list(ctx)) }
+                val picker = androidx.activity.compose.rememberLauncherForActivityResult(
+                    androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+                ) { uri ->
+                    if (uri != null) {
+                        scope.launch {
+                            val imported = withContext(Dispatchers.IO) {
+                                com.relentless.music.data.modules.ModuleStore.import(ctx, uri)
+                            }
+                            if (imported != null) {
+                                modules = com.relentless.music.data.modules.ModuleStore.list(ctx)
+                                set { it.copy(activeModule = imported.id) }
+                                SongMenu.notice(ctx.getString(R.string.settings_module_imported))
+                            } else {
+                                SongMenu.notice(ctx.getString(R.string.settings_module_failed))
+                            }
+                        }
+                    }
+                }
+                Action(R.drawable.ic_download, stringResource(R.string.settings_module_none), null) {
+                    set { it.copy(activeModule = "") }
+                }
+                modules.forEach { module ->
+                    Action(
+                        R.drawable.ic_music, module.name,
+                        if (prefs.activeModule == module.id) "Active" else null,
+                    ) { set { it.copy(activeModule = module.id) } }
+                }
+                Action(R.drawable.ic_download, stringResource(R.string.settings_module_import), null) {
+                    picker.launch(arrayOf("*/*"))
+                }
             }
 
             Section(R.string.settings_storage)
@@ -141,6 +207,24 @@ private fun Section(title: Int) {
         stringResource(title), style = Rl.type.label, color = Rl.colors.greenText,
         modifier = Modifier.padding(start = Space.md, end = Space.md, top = Space.lg, bottom = Space.xs),
     )
+}
+
+@Composable
+private fun EqSlider(label: String, value: Float, range: ClosedFloatingPointRange<Float> = -12f..12f, onChange: (Float) -> Unit) {
+    val c = Rl.colors
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, style = Rl.type.bodySm, color = c.ink, modifier = Modifier.width(72.dp))
+        Slider(
+            value = value.coerceIn(range.start, range.endInclusive),
+            onValueChange = onChange,
+            valueRange = range,
+            modifier = Modifier.weight(1f),
+        )
+        Text("${value.toInt()} dB", style = Rl.type.bodySm, color = c.inkMuted, modifier = Modifier.width(52.dp))
+    }
 }
 
 @Composable

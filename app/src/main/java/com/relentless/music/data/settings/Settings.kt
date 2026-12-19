@@ -23,6 +23,15 @@ data class Prefs(
     val offlineToDownloads: Boolean = false,
     /** Extra volume over 100%, 0 (off) to 100; see [com.relentless.music.playback.Boost]. */
     val boost: Int = 0,
+    /** Rust engine crossmix: blend into the next song on its beat. */
+    val rustCrossmix: Boolean = true,
+    /** EQ gains in dB for 60/230/910/3600/14000 Hz, comma-separated. */
+    val eqGains: String = "0,0,0,0,0",
+    val bassBoostDb: Float = 0f,
+    val fx8d: Boolean = false,
+    val fxReverb: Boolean = false,
+    val fxLoudness: Boolean = false,
+    val activeModule: String = "",
 )
 
 class SettingsStore(private val context: Context) {
@@ -46,6 +55,13 @@ class SettingsStore(private val context: Context) {
         keepHistory = prefs.getBoolean("keepHistory", true),
         offlineToDownloads = prefs.getBoolean("offlineToDownloads", false),
         boost = prefs.getInt("boost", 0),
+        rustCrossmix = prefs.getBoolean("rustCrossmix", true),
+        eqGains = prefs.getString("eqGains", "0,0,0,0,0") ?: "0,0,0,0,0",
+        bassBoostDb = prefs.getFloat("bassBoostDb", 0f),
+        fx8d = prefs.getBoolean("fx8d", false),
+        fxReverb = prefs.getBoolean("fxReverb", false),
+        fxLoudness = prefs.getBoolean("fxLoudness", false),
+        activeModule = prefs.getString("activeModule", "") ?: "",
     )
 
     fun update(change: (Prefs) -> Prefs) {
@@ -53,7 +69,9 @@ class SettingsStore(private val context: Context) {
         prefs.edit {
             putString("theme", p.theme.name); putBoolean("dataSaver", p.dataSaver); putBoolean("freshRadio", p.freshRadio)
             putBoolean("ownInRadio", p.ownInRadio); putBoolean("keepHistory", p.keepHistory); putBoolean("offlineToDownloads", p.offlineToDownloads)
-            putInt("boost", p.boost)
+            putInt("boost", p.boost); putBoolean("rustCrossmix", p.rustCrossmix)
+            putString("eqGains", p.eqGains); putFloat("bassBoostDb", p.bassBoostDb)
+            putBoolean("fx8d", p.fx8d); putBoolean("fxReverb", p.fxReverb); putBoolean("fxLoudness", p.fxLoudness); putString("activeModule", p.activeModule)
         }
         val themeChanged = p.theme != _state.value.theme
         _state.value = p

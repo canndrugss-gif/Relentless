@@ -1,6 +1,12 @@
 package com.relentless.music.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -25,6 +31,9 @@ import com.relentless.music.ui.theme.Motion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -213,7 +222,19 @@ fun PlayerScreen(onClose: () -> Unit, nav: com.relentless.music.ui.Nav) {
             }
         }
 
-        Column(
+        val prefs by AppGraph.settings.state.collectAsState()
+        val activeModule = remember(prefs.activeModule) {
+            com.relentless.music.data.modules.ModuleStore.byId(AppGraph.app, prefs.activeModule)
+        }
+        if (song != null && activeModule != null) {
+            Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+                ModulePlayer(
+                    activeModule, song, state, onClose,
+                    openLyrics = { tab = 1; sheet.settle(true) },
+                    openQueue = { tab = 0; sheet.settle(true) },
+                )
+            }
+        } else Column(
             Modifier.fillMaxSize().then(closeDrag).windowInsetsPadding(WindowInsets.safeDrawing),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -231,16 +252,35 @@ fun PlayerScreen(onClose: () -> Unit, nav: com.relentless.music.ui.Nav) {
                 // Cover and video share one square, as in YouTube Music.
                 val side = minOf(maxWidth, maxHeight)
                 SwipeSongs(side, state.hasNext) {
-                    if (video) VideoPane(song, state.isPlaying, side)
-                    else Artwork(song.thumbnail, side, shape = RoundedCornerShape(Radius.sm), px = 720)
+                    AnimatedContent(
+                        targetState = song,
+                        transitionSpec = {
+                            (slideInHorizontally(tween(450)) { it / 3 } + fadeIn(tween(450))) togetherWith
+                                (slideOutHorizontally(tween(450)) { -it / 3 } + fadeOut(tween(450)))
+                        },
+                        label = "cover",
+                    ) { shown ->
+                        if (video) VideoPane(shown, state.isPlaying, side)
+                        else Artwork(shown.thumbnail, side, shape = RoundedCornerShape(Radius.sm), px = 720)
+                    }
                 }
             }
+            Visualizer()
             Column(Modifier.fillMaxWidth().padding(horizontal = Space.lg)) {
                 Spacer(Modifier.height(Space.md))
-                Text(
-                    song.title, style = Rl.type.headline, color = c.ink, maxLines = 1,
-                    modifier = Modifier.fillMaxWidth().basicMarquee(),
-                )
+                AnimatedContent(
+                    targetState = song,
+                    transitionSpec = {
+                        (slideInHorizontally(tween(450)) { it / 4 } + fadeIn(tween(450))) togetherWith
+                            (slideOutHorizontally(tween(450)) { -it / 4 } + fadeOut(tween(450)))
+                    },
+                    label = "title",
+                ) { shown ->
+                    Text(
+                        shown.title, style = Rl.type.headline, color = c.ink, maxLines = 1,
+                        modifier = Modifier.fillMaxWidth().basicMarquee(),
+                    )
+                }
                 val error = state.error
                 if (error != null) Text(error, style = Rl.type.body, color = c.red, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 else ArtistLinks(song) { id -> nav.open(com.relentless.music.ui.Route.Artist(id)) }
@@ -381,16 +421,82 @@ private fun SheetTabs(selected: Int, modifier: Modifier, marked: Boolean = true,
     }
 }
 
-/** The queue in play order: the song playing marked, tap any to jump to it. */
+/** The queue in play order: tap to jump, drag the handle to reorder (rows animate out of the way). */
 @Composable
 private fun UpNext() {
     val q by AppGraph.player.queue.collectAsState()
     val downloads by AppGraph.downloads.all.collectAsState()
     val list = rememberLazyListState()
     LaunchedEffect(q.current) { if (q.current > 0) list.scrollToItem((q.current - 1).coerceAtLeast(0)) }
+    // Local order while dragging; keys are timeline indexes so rows keep
+    // their identity (and placement animation) as they move.
+    var local by remember(q.songs, q.indexes) {
+        mutableStateOf(q.songs.mapIndexed { i, s -> (q.indexes.getOrElse(i) { i }) to s })
+    }
+    var dragging by remember { mutableStateOf<Int?>(null) }
+    var dragStart by remember { mutableStateOf(0) }
+    var dragOffset by remember { mutableStateOf(0f) }
+    val rowPx = with(androidx.compose.ui.platform.LocalDensity.current) { 64.dp.toPx() }
+    val canDrag = q.indexes == q.indexes.sorted()
     LazyColumn(Modifier.fillMaxSize(), state = list) {
-        itemsIndexed(q.songs, key = { i, s -> "$i:${s.id}" }) { i, s ->
-            com.relentless.music.ui.components.SongRow(s, { AppGraph.player.skipTo(i) }, download = downloads[s.id], playing = i == q.current)
+        itemsIndexed(local, key = { _, item -> item.first }) { i, item ->
+            val s = item.second
+            val isDragging = dragging == i
+            Box(
+                Modifier
+                    .animateItem()
+                    .graphicsLayer {
+                        if (isDragging) {
+                            translationY = dragOffset
+                            scaleX = 1.02f; scaleY = 1.02f
+                            shadowElevation = 12f
+                        }
+                    }
+                    .background(if (isDragging) Rl.colors.surfaceAlt else Color.Transparent),
+            ) {
+                com.relentless.music.ui.components.SongRow(
+                    s, { AppGraph.player.skipTo(i) },
+                    download = downloads[s.id], playing = i == q.current,
+                    trailing = if (!canDrag) null else {
+                        {
+                            Icon(
+                                painterResource(R.drawable.ic_drag_handle), null,
+                                tint = Rl.colors.inkMuted,
+                                modifier = Modifier.size(44.dp).padding(10.dp)
+                                    .pointerInput(item.first) {
+                                        detectDragGestures(
+                                            onDragStart = {
+                                                dragging = local.indexOfFirst { it.first == item.first }
+                                                dragStart = dragging ?: 0
+                                                dragOffset = 0f
+                                            },
+                                            onDragEnd = {
+                                                val from = dragStart
+                                                val to = dragging ?: from
+                                                dragging = null; dragOffset = 0f
+                                                if (from != to) AppGraph.player.move(from, to)
+                                            },
+                                            onDragCancel = { dragging = null; dragOffset = 0f },
+                                        ) { change, amount ->
+                                            change.consume()
+                                            val current = dragging ?: return@detectDragGestures
+                                            dragOffset += amount.y
+                                            val target = (current + kotlin.math.round(dragOffset / rowPx).toInt())
+                                                .coerceIn(0, local.lastIndex)
+                                            if (target != current) {
+                                                local = local.toMutableList().apply {
+                                                    add(target, removeAt(current))
+                                                }
+                                                dragOffset -= (target - current) * rowPx
+                                                dragging = target
+                                            }
+                                        }
+                                    },
+                            )
+                        }
+                    },
+                )
+            }
         }
         item { Spacer(Modifier.height(Space.lg)) }
     }
@@ -570,6 +676,25 @@ private fun LyricsView(song: Song, pos: Long) {
             LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(vertical = Space.xxl)) {
                 itemsIndexed(lyrics.lines) { i, line ->
                     val now = lyrics.synced && i == current
+                    if (now && line.words.isNotEmpty()) {
+                        // Karaoke: words already sung light up, the rest wait muted.
+                        val annotated = androidx.compose.ui.text.buildAnnotatedString {
+                            line.words.forEach { w ->
+                                val sung = w.timeMs <= pos + 300
+                                pushStyle(androidx.compose.ui.text.SpanStyle(color = if (sung) c.green else c.inkMuted))
+                                append(w.text)
+                                pop()
+                            }
+                        }
+                        Text(
+                            annotated,
+                            style = Rl.type.title.copy(textDirection = TextDirection.Content),
+                            modifier = Modifier.fillMaxWidth()
+                                .clickable { AppGraph.player.seekTo(line.timeMs) }
+                                .padding(vertical = Space.xs),
+                        )
+                        return@itemsIndexed
+                    }
                     Text(
                         line.text.ifBlank { "♪" },
                         // Each line reads in its own direction (Arabic lines start on the right).
@@ -585,6 +710,31 @@ private fun LyricsView(song: Song, pos: Long) {
                         modifier = Modifier.fillMaxWidth().padding(top = Space.lg), textAlign = TextAlign.Start)
                 }
             }
+        }
+    }
+}
+
+/** Spectrum bars from the Rust mixer, polled only while on screen. */
+@Composable
+private fun Visualizer() {
+    val c = Rl.colors
+    val bands by produceState(emptyList<Float>()) {
+        while (isActive) {
+            value = com.relentless.music.rust.RustShadow.spectrum()
+            delay(50)
+        }
+    }
+    Canvas(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = Space.lg)) {
+        if (bands.isEmpty()) return@Canvas
+        val barW = size.width / bands.size
+        bands.forEachIndexed { i, v ->
+            val h = (v.coerceIn(0f, 1f) * size.height).coerceAtLeast(2f)
+            drawRoundRect(
+                color = c.green,
+                topLeft = androidx.compose.ui.geometry.Offset(i * barW + barW * 0.2f, size.height - h),
+                size = androidx.compose.ui.geometry.Size(barW * 0.6f, h),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(barW * 0.3f, barW * 0.3f),
+            )
         }
     }
 }

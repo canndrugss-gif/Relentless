@@ -140,6 +140,14 @@ class PlayerConnection(context: Context) {
         else _queue.value.indexes.getOrNull(position)?.let { c.seekTo(it, 0); c.play() }
     }
 
+    /** Moves the queue item at [from] to [to] (positions in [queue]'s order). */
+    fun move(from: Int, to: Int) = withController { c ->
+        val indexes = _queue.value.indexes
+        val fromIndex = indexes.getOrNull(from) ?: return@withController
+        val toIndex = indexes.getOrNull(to) ?: return@withController
+        if (fromIndex != toIndex) c.moveMediaItem(fromIndex, toIndex)
+    }
+
     val positionMs: Long get() = controller?.currentPosition ?: 0
 
     private fun item(song: Song): MediaItem {

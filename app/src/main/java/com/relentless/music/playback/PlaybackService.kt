@@ -31,7 +31,20 @@ class PlaybackService : MediaSessionService() {
         super.onCreate()
         val player = ExoPlayer.Builder(this)
             // content:// files from the phone are read directly; everything else goes to YouTube's streams.
-            .setMediaSourceFactory(DefaultMediaSourceFactory(androidx.media3.datasource.DefaultDataSource.Factory(this, AppGraph.playerSource())))
+            .setMediaSourceFactory(object : androidx.media3.exoplayer.source.MediaSource.Factory {
+                private val delegate = DefaultMediaSourceFactory(androidx.media3.datasource.DefaultDataSource.Factory(this@PlaybackService, AppGraph.playerSource()))
+                override fun createMediaSource(mediaItem: androidx.media3.common.MediaItem): androidx.media3.exoplayer.source.MediaSource {
+                    val song = songOf(mediaItem)
+                    return if (song.durationSec > 0 && !mediaItem.mediaId.startsWith("content:")) {
+                        androidx.media3.exoplayer.source.SilenceMediaSource(song.durationSec * 1_000_000L)
+                    } else {
+                        delegate.createMediaSource(mediaItem)
+                    }
+                }
+                override fun getSupportedTypes(): IntArray = delegate.supportedTypes
+                override fun setDrmSessionManagerProvider(provider: androidx.media3.exoplayer.drm.DrmSessionManagerProvider): androidx.media3.exoplayer.source.MediaSource.Factory { delegate.setDrmSessionManagerProvider(provider); return this }
+                override fun setLoadErrorHandlingPolicy(policy: androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy): androidx.media3.exoplayer.source.MediaSource.Factory { delegate.setLoadErrorHandlingPolicy(policy); return this }
+            })
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -41,7 +54,7 @@ class PlaybackService : MediaSessionService() {
         player.audioSessionId = audioSession
         boost = Boost.Effect(this, audioSession)
         player.addListener(RetryOnRefusal(player))
-        tracker = PlayTracker(player).also(player::addListener)
+        tracker = PlayTracker(player, this).also(player::addListener)
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
@@ -70,7 +83,7 @@ class PlaybackService : MediaSessionService() {
      * Writes each listen to [AppGraph.history]: time is added up only while sound plays, and the play is saved when the
      * song changes or playback stops (History decides whether it was long enough to count).
      */
-    private class PlayTracker(private val player: ExoPlayer) : Player.Listener {
+    private class PlayTracker(private val player: ExoPlayer, private val context: android.content.Context) : Player.Listener {
         private var song: com.relentless.music.data.model.Song? = null
         private var startedAt = 0L
         private var heardMs = 0L
@@ -88,6 +101,7 @@ class PlaybackService : MediaSessionService() {
         }
 
         override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+            mediaItem?.mediaId?.let { com.relentless.music.rust.RustShadow.onTransition(context, it, player) }
             flush()
             song = mediaItem?.let(::songOf)
             startedAt = System.currentTimeMillis()
@@ -95,6 +109,7 @@ class PlaybackService : MediaSessionService() {
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            com.relentless.music.rust.RustShadow.onPlayPause(isPlaying)
             if (song == null) { song = player.currentMediaItem?.let(::songOf); startedAt = System.currentTimeMillis() }
             if (isPlaying) { if (since == 0L) since = android.os.SystemClock.elapsedRealtime() } else pause()
         }
